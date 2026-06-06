@@ -2,11 +2,13 @@
 
 import { useState, useEffect, useRef } from 'react';
 import { useTamagotchi } from '@/hooks/useTamagotchi';
+import { useSound } from '@/hooks/useSound';
 import { CharacterDisplay } from '@/components/tamagotchi/CharacterDisplay';
 import { EventLog } from '@/components/tamagotchi/EventLog';
 import { NameDialog } from '@/components/tamagotchi/NameDialog';
 import {
   getStatusMessage, getStageName, getAgeHours, formatAgeHours,
+  getEvolutionInfo,
   SLEEP_HOURS, MIN_WEIGHT,
   type TamagotchiStatus,
 } from '@/lib/tamagotchi';
@@ -138,6 +140,29 @@ function sleepLabel(s: TamagotchiStatus): string {
   return `취침${sch.bed}:00 / 기상${sch.wake.toString().padStart(2,'0')}:00`;
 }
 
+// ── 진화 예측 ─────────────────────────────────────────────
+function getPrediction(s: TamagotchiStatus): string | null {
+  if (s.stage === 'TODDLER') {
+    return s.careMistakes <= 2
+      ? `타마치 (방치 ${s.careMistakes}회)`
+      : `쿠치타마치 (방치 ${s.careMistakes}회)`;
+  }
+  if (s.stage === 'TEEN') {
+    if (s.training === 0 && s.careMistakes <= 1) return '🎭 오야지치 (히든!)';
+    if (s.id === 'TAMA') {
+      if (s.training === 100 && s.careMistakes === 0) return '마메치 ★최상';
+      if (s.training >= 75 && s.careMistakes <= 2)    return '긴지로치 ★우수';
+      if (s.careMistakes <= 4)                         return '쿠치파치 ★보통';
+      return '날롯치 ★하';
+    } else {
+      if (s.training >= 75) return '하시조치 ★우수';
+      if (s.training >= 50) return '고조치 ★보통';
+      return '날롯치 ★하';
+    }
+  }
+  return null;
+}
+
 // ── LCD 메인 컨텐츠 ────────────────────────────────────────
 function LcdContent({
   state, selectedMenu, tick, game, onGuess,
@@ -162,6 +187,12 @@ function LcdContent({
 
   // 훈육도 표시 (0~4 단계)
   const discLevel = Math.round(state.training / 25);
+
+  // [Fix 1] 질병 사망 타이머 (24시간 중 경과 비율)
+  const ILLNESS_DEATH_MS = 24 * 60 * 60 * 1000;
+  const sickElapsed = state.isSick && state.sickStartAt > 0 ? Date.now() - state.sickStartAt : 0;
+  const sickDangerPct = Math.min(100, (sickElapsed / ILLNESS_DEATH_MS) * 100);
+  const sickIsCritical = sickDangerPct > 50;
 
   return (
     <div className="lcd-scanlines relative flex flex-col"
@@ -234,6 +265,23 @@ function LcdContent({
           <span style={{ fontSize: 8, width: 12 }}>❤️</span>
           <StatBar value={state.affection} color="#5a1b2d" />
         </div>
+        {/* [Fix 1] 질병 사망 위험도 바 */}
+        {state.isSick && sickElapsed > 0 && (
+          <div className="flex items-center gap-1">
+            <span style={{ fontSize: 8, width: 12 }}>💊</span>
+            <div className="h-1.5 w-full overflow-hidden rounded-full" style={{ background: 'rgba(0,0,0,0.3)' }}>
+              <div className="h-full rounded-full transition-all duration-1000"
+                style={{
+                  width: `${sickDangerPct}%`,
+                  background: sickIsCritical ? '#cc2200' : '#cc7700',
+                  animation: sickIsCritical ? 'pulse 0.8s infinite' : 'none',
+                }} />
+            </div>
+            <span style={{ fontSize: 7, width: 20, textAlign: 'right', color: sickIsCritical ? '#cc2200' : LCD_DARK }}>
+              {sickIsCritical ? '위험!' : `${Math.round(sickDangerPct)}%`}
+            </span>
+          </div>
+        )}
       </div>
 
       {/* 하트 + 훈육 + 체중 */}
@@ -294,6 +342,7 @@ function DeviceButton({ label, color, shadowColor, onClick, size = 44 }: {
 // ── 메인 페이지 ───────────────────────────────────────────
 export default function Home() {
   const { state, actions, ready } = useTamagotchi();
+  const { play } = useSound();
   const [selectedMenu, setSelectedMenu] = useState<MenuAction | null>(null);
   const [showNameDialog, setShowNameDialog] = useState(false);
   const [isRevive, setIsRevive] = useState(false);
@@ -302,6 +351,7 @@ export default function Home() {
   const [game, setGame] = useState<GameState>(INIT_GAME);
   const gameTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevCallingRef = useRef(false);
+  const prevStageRef = useRef<string | null>(null);
 
   useEffect(() => {
     const id = setInterval(() => setTick(n => n + 1), 600);
@@ -322,8 +372,19 @@ export default function Home() {
     prevCallingRef.current = state.isCalling;
   }, [state.isCalling]);
 
+  // 진화/사망 효과음
+  useEffect(() => {
+    if (!ready) return;
+    if (prevStageRef.current === null) { prevStageRef.current = state.stage; return; }
+    if (prevStageRef.current !== state.stage) {
+      play(state.stage === 'DEAD' ? 'death' : 'evolve');
+      prevStageRef.current = state.stage;
+    }
+  }, [state.stage, ready, play]);
+
   // ── 미니게임 ─────────────────────────────────────────────
   function startGame() {
+    play('gameStart');
     setGame({ ...INIT_GAME, phase: 'countdown' });
     gameTimerRef.current = setTimeout(() => nextRound(0, 0), 1200);
   }
@@ -338,33 +399,42 @@ export default function Home() {
   }
 
   function handleGuess(dir: 'L' | 'R') {
-    setGame(g => {
-      if (g.phase !== 'show' && g.phase !== 'wait') return g;
-      if (gameTimerRef.current) clearTimeout(gameTimerRef.current);
-      const correct = dir === g.direction;
-      const ns = g.score + (correct ? 1 : 0);
-      const nr = g.round + 1;
-      const done = nr >= g.totalRounds;
-      gameTimerRef.current = setTimeout(() => {
-        if (done) { setGame(p => ({ ...p, phase: 'result' })); actions.rewardGame(ns >= 3); gameTimerRef.current = setTimeout(() => { setGame(INIT_GAME); setSelectedMenu(null); }, 2500); }
-        else nextRound(nr, ns);
-      }, 900);
-      return { ...g, phase: 'feedback', score: ns, lastCorrect: correct, round: nr };
-    });
+    if (game.phase !== 'show' && game.phase !== 'wait') return;
+    if (gameTimerRef.current) clearTimeout(gameTimerRef.current);
+    const correct = dir === game.direction;
+    const ns = game.score + (correct ? 1 : 0);
+    const nr = game.round + 1;
+    const done = nr >= game.totalRounds;
+    play(correct ? 'gameCorrect' : 'gameWrong');
+    setGame(g => ({ ...g, phase: 'feedback', score: ns, lastCorrect: correct, round: nr }));
+    gameTimerRef.current = setTimeout(() => {
+      if (done) {
+        setGame(p => ({ ...p, phase: 'result' }));
+        actions.rewardGame(ns >= 3);
+        play(ns >= 3 ? 'gameWin' : 'gameOver');
+        gameTimerRef.current = setTimeout(() => { setGame(INIT_GAME); setSelectedMenu(null); }, 2500);
+      } else nextRound(nr, ns);
+    }, 900);
   }
 
   function resolveRound(round: number, score: number, correct: boolean, _dir: 'L' | 'R') {
     const ns = score + (correct ? 1 : 0);
     const nr = round + 1;
+    play(correct ? 'gameCorrect' : 'gameWrong');
     setGame(g => ({ ...g, phase: 'feedback', score: ns, lastCorrect: correct, round: nr }));
     gameTimerRef.current = setTimeout(() => {
-      if (nr >= 5) { setGame(p => ({ ...p, phase: 'result' })); actions.rewardGame(ns >= 3); gameTimerRef.current = setTimeout(() => { setGame(INIT_GAME); setSelectedMenu(null); }, 2500); }
-      else nextRound(nr, ns);
+      if (nr >= 5) {
+        setGame(p => ({ ...p, phase: 'result' }));
+        actions.rewardGame(ns >= 3);
+        play(ns >= 3 ? 'gameWin' : 'gameOver');
+        gameTimerRef.current = setTimeout(() => { setGame(INIT_GAME); setSelectedMenu(null); }, 2500);
+      } else nextRound(nr, ns);
     }, 900);
   }
 
   // ── 버튼 핸들러 ──────────────────────────────────────────
   function handleA() {
+    play('button');
     if (game.phase === 'show' || game.phase === 'wait') { handleGuess('L'); return; }
     if (state.stage === 'DEAD') return;
     if (state.isCalling && !selectedMenu) { setSelectedMenu('TRAIN'); return; }
@@ -379,23 +449,24 @@ export default function Home() {
     if (game.phase === 'show' || game.phase === 'wait') { handleGuess('R'); return; }
     if (!selectedMenu) return;
     switch (selectedMenu) {
-      case 'FEED':  actions.feedMeal();    break;
-      case 'SNACK': actions.feedSnack();   break;
+      case 'FEED':  actions.feedMeal();    play('feed');   break;
+      case 'SNACK': actions.feedSnack();   play('snack');  break;
       case 'GAME':
         if (game.phase === 'idle') { startGame(); return; }
         return;
-      case 'HEAL':  actions.heal();        break;
-      case 'CLEAN': actions.clean();       break;
-      case 'LIGHT': actions.toggleLight(); break;
-      case 'SLEEP': actions.toggleSleep(); break;
+      case 'HEAL':  actions.heal();        play('heal');   break;
+      case 'CLEAN': actions.clean();       play('clean');  break;
+      case 'LIGHT': actions.toggleLight(); play('light');  break;
+      case 'SLEEP': actions.toggleSleep(); play('sleep');  break;
       case 'TRAIN':
-        if (state.isCalling) actions.scold();
+        actions.scold(); play('scold'); // [Fix 7] 내부에서 isCalling 여부로 분기
         break;
     }
     setSelectedMenu(null);
   }
 
   function handleC() {
+    play('cancel');
     if (game.phase !== 'idle') {
       if (gameTimerRef.current) clearTimeout(gameTimerRef.current);
       setGame(INIT_GAME);
@@ -419,6 +490,10 @@ export default function Home() {
 
   // 수면 스케줄 텍스트
   const sleepInfo = sleepLabel(state);
+
+  // 진화 진행 정보
+  const evoInfo    = getEvolutionInfo(state, Date.now());
+  const prediction = getPrediction(state);
 
   return (
     <div className="flex min-h-screen flex-col items-center justify-start py-4 px-2"
@@ -525,31 +600,34 @@ export default function Home() {
                 if (item.action === 'HEAL' && !state.isSick) disabled = true;
                 if (item.action === 'CLEAN' && state.poopCount === 0) disabled = true;
                 if (item.action === 'GAME' && state.isSick) disabled = true;
-                if (item.action === 'TRAIN' && !state.isCalling) disabled = true;
+                // [Fix 7] TRAIN: 배고플 때(danger) 또는 호출중(opportunity) 모두 활성화
+                // TRAIN은 비활성화하지 않음 — 잘못 누르면 scoldPet이 패널티 처리
                 if (item.action === 'LIGHT' && state.lightOn && state.isSleeping) highlight = true;
                 if (item.action === 'TRAIN' && state.isCalling) highlight = true;
               }
               const treatLabel = item.action === 'HEAL' && state.isSick
                 ? `${state.sickTreatmentsGiven}/${state.sickTreatmentsNeeded}` : null;
+              // [Fix 7] 배고플 때 TRAIN 누르면 패널티 → 주황 경고
+              const isTrainDanger = item.action === 'TRAIN' && !state.isCalling && state.hunger < 25 && !disabled;
 
               return (
                 <button key={item.action} disabled={disabled}
                   onClick={() => {
                     switch (item.action) {
-                      case 'FEED':  actions.feedMeal();    break;
-                      case 'SNACK': actions.feedSnack();   break;
-                      case 'GAME':  startGame();           break;
-                      case 'HEAL':  actions.heal();        break;
-                      case 'CLEAN': actions.clean();       break;
-                      case 'LIGHT': actions.toggleLight(); break;
-                      case 'SLEEP': actions.toggleSleep(); break;
-                      case 'TRAIN': if (state.isCalling) actions.scold(); break;
+                      case 'FEED':  actions.feedMeal();    play('feed');   break;
+                      case 'SNACK': actions.feedSnack();   play('snack');  break;
+                      case 'GAME':  startGame();                           break;
+                      case 'HEAL':  actions.heal();        play('heal');   break;
+                      case 'CLEAN': actions.clean();       play('clean');  break;
+                      case 'LIGHT': actions.toggleLight(); play('light');  break;
+                      case 'SLEEP': actions.toggleSleep(); play('sleep');  break;
+                      case 'TRAIN': actions.scold(); play('scold'); break; // [Fix 7]
                     }
                   }}
                   className="flex flex-col items-center gap-0.5 rounded-lg py-1 transition-all"
                   style={{
-                    background: highlight ? 'rgba(255,160,0,0.2)' : disabled ? 'rgba(255,255,255,0.02)' : 'rgba(255,255,255,0.08)',
-                    border: highlight ? '1px solid rgba(255,160,0,0.5)' : '1px solid rgba(255,255,255,0.1)',
+                    background: highlight ? 'rgba(255,160,0,0.2)' : isTrainDanger ? 'rgba(220,60,0,0.2)' : disabled ? 'rgba(255,255,255,0.02)' : 'rgba(255,255,255,0.08)',
+                    border: highlight ? '1px solid rgba(255,160,0,0.5)' : isTrainDanger ? '1px solid rgba(220,60,0,0.5)' : '1px solid rgba(255,255,255,0.1)',
                     opacity: disabled ? 0.25 : 1,
                     cursor: disabled ? 'not-allowed' : 'pointer',
                   }}>
@@ -562,6 +640,44 @@ export default function Home() {
             })}
           </div>
         </div>
+
+        {/* 성장 진행 */}
+        {evoInfo && !isDead && (
+          <div className="rounded-xl p-3" style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)' }}>
+            <div className="flex items-center justify-between mb-2">
+              <span className="font-mono text-xs text-yellow-200/60">성장 진행</span>
+              <span className="font-mono text-xs" style={{ color: evoInfo.isUrgent ? '#ff8888' : 'rgba(255,255,255,0.55)' }}>
+                {evoInfo.label}&nbsp;<strong>{evoInfo.remaining}</strong>
+              </span>
+            </div>
+            <div className="h-2 w-full rounded-full overflow-hidden" style={{ background: 'rgba(255,255,255,0.1)' }}>
+              <div className="h-full rounded-full transition-all duration-700"
+                style={{
+                  width: `${evoInfo.progressPct}%`,
+                  background: evoInfo.isUrgent
+                    ? 'linear-gradient(90deg,#dd3333,#ff7777)'
+                    : state.stage === 'SENIOR'
+                    ? 'linear-gradient(90deg,#996666,#cc9999)'
+                    : state.stage === 'ADULT' || state.stage === 'SECRET'
+                    ? 'linear-gradient(90deg,#3366aa,#6699dd)'
+                    : 'linear-gradient(90deg,#2d7a3e,#4db860)',
+                }} />
+            </div>
+            <div className="flex items-center justify-between mt-1">
+              <span className="font-mono" style={{ fontSize: 8, color: 'rgba(255,255,255,0.3)' }}>
+                {getStageName(state.stage)} 단계
+              </span>
+              <span className="font-mono" style={{ fontSize: 8, color: 'rgba(255,255,255,0.35)' }}>
+                {evoInfo.progressPct}%
+              </span>
+            </div>
+            {prediction && (
+              <div className="mt-1.5 pt-1.5 font-mono" style={{ borderTop: '1px solid rgba(255,255,255,0.08)', fontSize: 9, color: '#88aacc' }}>
+                예상 진화 → {prediction}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* 수면 스케줄 + 게임 안내 */}
         <div className="grid grid-cols-2 gap-2">

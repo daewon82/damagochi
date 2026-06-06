@@ -1,24 +1,24 @@
-// Retro Pixel Tamagotchi Simulator — core game logic (v3: full original mechanics)
+// Retro Pixel Tamagotchi Simulator — core game logic (v4: full original P1 fidelity)
 
 export type GrowthStage =
   | 'EGG' | 'BABY' | 'TODDLER' | 'TEEN' | 'ADULT' | 'SECRET' | 'SENIOR' | 'DEAD';
 
 export type CharacterId =
   | 'EGG'
-  | 'SIROBEBI'    // 시로베비치 — BABY
-  | 'MARU'        // 마루치    — TODDLER
-  | 'TONGARI'     // 톤가리치  — TODDLER variant
-  | 'HASHI'       // 해시치    — TODDLER variant
-  | 'TAMA'        // 타마치    — TEEN (방치≤2)
-  | 'KUCHITAMA'   // 쿠치타마치 — TEEN (방치>2)
-  | 'MAME'        // 마메치    — ADULT 최상 (훈육100%+방치0)
-  | 'GINJIRO'     // 긴지로치  — ADULT 우수
-  | 'KUCHIPACHI'  // 쿠치파치  — ADULT 보통
-  | 'HASHIZO'     // 하시조치  — ADULT (KUCHITAMA, 훈육양호)
-  | 'GOJO'        // 고조치    — ADULT (훈육중간)
-  | 'NYORO'       // 날롯치    — ADULT 최하 (방치 심함)
-  | 'OYAJI'       // 오야지치  — SECRET (훈육0+케어양호 이스터에그)
-  | 'SENIOR_ALL'; // 노화 캐릭터
+  | 'SIROBEBI'    // BABY
+  | 'MARU'        // TODDLER
+  | 'TONGARI'     // TODDLER variant
+  | 'HASHI'       // TODDLER variant
+  | 'TAMA'        // TEEN (방치≤2)
+  | 'KUCHITAMA'   // TEEN (방치>2)
+  | 'MAME'        // ADULT 최상
+  | 'GINJIRO'     // ADULT 우수
+  | 'KUCHIPACHI'  // ADULT 보통
+  | 'HASHIZO'     // ADULT (KUCHITAMA 루트)
+  | 'GOJO'        // ADULT 불량
+  | 'NYORO'       // ADULT 최하
+  | 'OYAJI'       // SECRET 이스터에그
+  | 'SENIOR_ALL'; // 노화
 
 export type LogType =
   | 'feed' | 'play' | 'heal' | 'clean' | 'sleep' | 'discipline' | 'light'
@@ -34,28 +34,31 @@ export interface TamagotchiStatus {
   id: CharacterId;
   name: string;
   stage: GrowthStage;
-  hunger: number;       // 0~100 (25 단위로 ■□□□ 하트 표시)
+  hunger: number;       // 0~100
   affection: number;    // 0~100
-  training: number;     // 0,25,50,75,100 — 훈육도
-  weight: number;       // 체중 (MIN_WEIGHT~99)
+  training: number;     // 0,25,50,75,100 — 훈육도 5단계
+  weight: number;
   isSleeping: boolean;
-  lightOn: boolean;     // 수면 중 조명 켜짐 (true = 수면 방해)
+  lightOn: boolean;
   isSick: boolean;
-  sickTreatmentsNeeded: number;  // 완치까지 필요한 치료 횟수 (1~3)
-  sickTreatmentsGiven: number;   // 지금까지 치료 횟수
+  sickStartAt: number;          // 질병 시작 시각 (ms) — 24h 경과 시 사망 [Fix 1]
+  sickTreatmentsNeeded: number;
+  sickTreatmentsGiven: number;
   poopCount: number;    // 0~4
   careMistakes: number;
   evolutionTicks: number;
-  birthday: number;     // ms timestamp
-  lastUpdate: number;   // ms timestamp
-  nextPoopAt: number;   // ms timestamp
-  nextPeriodicSickAt: number;  // 다음 정기 질병 ms
-  isCalling: boolean;          // 가짜 호출 중 (훈육 기회)
-  callStartAt: number;         // 호출 시작 ms
-  nextCallAt: number;          // 다음 가짜 호출 ms
-  fakeCallsLeft: number;       // 이번 단계 남은 훈육 기회 (0~4)
-  seniorAgeHours: number;      // SENIOR 진입 나이 (캐릭터별)
-  deadAgeHours: number;        // 사망 나이 (캐릭터별)
+  birthday: number;
+  lastUpdate: number;
+  nextPoopAt: number;
+  nextPeriodicSickAt: number;
+  isCalling: boolean;
+  callStartAt: number;
+  nextCallAt: number;
+  fakeCallsLeft: number;
+  nextLightMistakeAt: number;   // 조명 케어실수 타이머 [Fix 6]
+  prevAdultId: CharacterId | null; // 노화 전 성인 캐릭터 ID (시니어 스프라이트용) [Fix 8]
+  seniorAgeHours: number;
+  deadAgeHours: number;
   generation: number;
   log: LogEntry[];
 }
@@ -70,11 +73,14 @@ const TICKS: Partial<Record<GrowthStage, number>> = {
   TEEN:    259_200,  // 30일
 };
 
-const POOP_INTERVAL_MS       = 3 * 60 * 60 * 1000;   // 3시간마다 응가 (원작)
-const FAKE_CALL_INTERVAL_MS  = 7 * 24 * 60 * 60 * 1000; // 7일마다 훈육 기회 (TEEN 30일 중 4번)
-const PERIODIC_SICK_INTERVAL_MS = 3 * 24 * 60 * 60 * 1000; // 성인 이후 3일마다 정기 질병
+const POOP_INTERVAL_MS           = 3  * 60 * 60 * 1000;   // 3시간
+const FAKE_CALL_INTERVAL_MS      = 7  * 24 * 60 * 60 * 1000; // 7일 (TEEN)
+const TODDLER_CALL_INTERVAL_MS   = 4  * 24 * 60 * 60 * 1000; // 4일 (TODDLER)
+const PERIODIC_SICK_INTERVAL_MS  = 3  * 24 * 60 * 60 * 1000; // 3일
+const ILLNESS_DEATH_MS           = 24 * 60 * 60 * 1000;      // 24시간 방치 시 사망 [Fix 1]
+const LIGHT_MISTAKE_INTERVAL_MS  = 60 * 60 * 1000;           // 조명 1시간마다 케어실수 [Fix 6]
+const FAKE_CALL_TIMEOUT_MS       = 15 * 60 * 1000;           // 훈육 기회 타임아웃
 
-// 캐릭터별 취침/기상 시간 (24시간제) — 원작 P1 기반
 export const SLEEP_HOURS: Record<CharacterId, { bed: number; wake: number }> = {
   EGG:        { bed: 22, wake: 8  },
   SIROBEBI:   { bed: 20, wake: 9  },
@@ -93,19 +99,16 @@ export const SLEEP_HOURS: Record<CharacterId, { bed: number; wake: number }> = {
   SENIOR_ALL: { bed: 21, wake: 10 },
 };
 
-// 캐릭터별 성인 생활 기간 (일, ADULT 단계 진입 후)
 const ADULT_LIFESPAN_DAYS: Partial<Record<CharacterId, number>> = {
   MAME: 730, GINJIRO: 600, KUCHIPACHI: 400,
   HASHIZO: 365, GOJO: 270, NYORO: 120, OYAJI: 365,
 };
 
-// 캐릭터별 노화 생활 기간 (일, SENIOR 단계 진입 후)
 const SENIOR_LIFESPAN_DAYS: Partial<Record<CharacterId, number>> = {
   MAME: 1825, GINJIRO: 1460, KUCHIPACHI: 1095,
   HASHIZO: 1095, GOJO: 730, NYORO: 365, OYAJI: 730, SENIOR_ALL: 1095,
 };
 
-// 캐릭터별 최소 체중
 export const MIN_WEIGHT: Partial<Record<CharacterId, number>> = {
   EGG: 5, SIROBEBI: 5, MARU: 10, TONGARI: 10, HASHI: 10,
   TAMA: 15, KUCHITAMA: 15, MAME: 20, GINJIRO: 20,
@@ -113,7 +116,6 @@ export const MIN_WEIGHT: Partial<Record<CharacterId, number>> = {
   OYAJI: 30, SENIOR_ALL: 20,
 };
 
-// 성인 단계 시작일 (EGG3+BABY10+TODDLER10+TEEN30 = 53일)
 const ADULT_START_DAYS = 53;
 
 // ── 유틸리티 ──────────────────────────────────────────────
@@ -142,18 +144,16 @@ function minWeight(id: CharacterId): number {
   return MIN_WEIGHT[id] ?? 10;
 }
 
-// 현재 시간이 수면 구간인지 확인
 function shouldBeSleeping(id: CharacterId, nowMs: number): boolean {
   const sch = SLEEP_HOURS[id];
   if (!sch) return false;
   const hour = new Date(nowMs).getHours();
-  // bed > wake: 자정 걸침 (예: bed=22, wake=9 → 22:00~09:00)
   return sch.bed > sch.wake
     ? (hour >= sch.bed || hour < sch.wake)
     : (hour >= sch.bed && hour < sch.wake);
 }
 
-// ── 진화 ─────────────────────────────────────────────────
+// ── 진화 ──────────────────────────────────────────────────
 
 function runEvolution(s: TamagotchiStatus, now: number): TamagotchiStatus {
   let nextId: CharacterId = s.id;
@@ -172,16 +172,17 @@ function runEvolution(s: TamagotchiStatus, now: number): TamagotchiStatus {
       nextId = 'SIROBEBI';
       nextStage = 'BABY';
       nextTicks = TICKS.BABY!;
-      newSickNeeded = 1;
-      newFakeLeft = 4;
-      newNextCall = now + FAKE_CALL_INTERVAL_MS;
-      msg = `${s.name}이(가) 알에서 깨어났어요! 🐣 조금 아파요...`;
+      // Fix 4: BABY→TODDLER 단계에서 준비 (아직 훈육 없음, TODDLER 진화 시 부여)
+      msg = `${s.name}이(가) 알에서 깨어났어요! 🐣`;
       break;
 
     case 'BABY':
       nextId = 'MARU';
       nextStage = 'TODDLER';
       nextTicks = TICKS.TODDLER!;
+      // Fix 4: TODDLER 단계 훈육 기회 2회 (4일 간격)
+      newFakeLeft = 2;
+      newNextCall = now + TODDLER_CALL_INTERVAL_MS;
       newSickNeeded = 1;
       msg = `${s.name}이(가) 어린이로 자랐어요! 🌱 몸이 나빠졌어요...`;
       break;
@@ -217,7 +218,7 @@ function runEvolution(s: TamagotchiStatus, now: number): TamagotchiStatus {
 
       if (nextStage !== 'SECRET') {
         nextStage = 'ADULT';
-        const adultDays = ADULT_LIFESPAN_DAYS[nextId] ?? 400;
+        const adultDays  = ADULT_LIFESPAN_DAYS[nextId] ?? 400;
         const seniorDays = SENIOR_LIFESPAN_DAYS[nextId] ?? 1095;
         newSenior = (ADULT_START_DAYS + adultDays) * 24;
         newDead   = newSenior + seniorDays * 24;
@@ -230,7 +231,7 @@ function runEvolution(s: TamagotchiStatus, now: number): TamagotchiStatus {
 
       newSickNeeded = rand1to(3);
       newFakeLeft = 0;
-      newPeriodicSick = now + 12 * 24 * 3600 * 1000; // 12일 후 첫 정기 질병
+      newPeriodicSick = now + 12 * 24 * 3600 * 1000;
       break;
     }
 
@@ -244,6 +245,7 @@ function runEvolution(s: TamagotchiStatus, now: number): TamagotchiStatus {
     stage: nextStage,
     evolutionTicks: nextTicks,
     isSick: newSickNeeded > 0,
+    sickStartAt: newSickNeeded > 0 ? now : s.sickStartAt, // 진화 시 질병 타이머 시작
     sickTreatmentsNeeded: newSickNeeded,
     sickTreatmentsGiven: 0,
     fakeCallsLeft: newFakeLeft,
@@ -261,30 +263,38 @@ export function applyTick(s: TamagotchiStatus, now: number): TamagotchiStatus {
   if (s.stage === 'DEAD') return s;
 
   let {
-    hunger, affection, weight, isSleeping, lightOn,
-    isSick, sickTreatmentsNeeded, sickTreatmentsGiven,
+    hunger, affection, weight, training, isSleeping, lightOn,
+    isSick, sickTreatmentsNeeded, sickTreatmentsGiven, sickStartAt,
     poopCount, careMistakes, evolutionTicks, nextPoopAt,
     nextPeriodicSickAt, isCalling, callStartAt, nextCallAt, fakeCallsLeft,
+    nextLightMistakeAt,
   } = s;
   const logs: LogEntry[] = [];
   const prevHunger = hunger;
-  const prevPoop   = poopCount;
 
-  // 1) 자동 수면 스케줄 (EGG/DEAD 제외)
+  // ① 자동 수면 스케줄
   if (s.stage !== 'EGG') {
     const sleeping = shouldBeSleeping(s.id, now);
     if (sleeping && !isSleeping) {
       isSleeping = true;
-      lightOn    = true; // 자동 취침 — 조명 꺼야 함
+      lightOn = true; // 취침 시작 → 플레이어가 꺼야 함
+      nextLightMistakeAt = now + LIGHT_MISTAKE_INTERVAL_MS;
       logs.push({ msg: `${s.name}이(가) 잠들었어요 💤 불을 꺼주세요!`, ts: now, type: 'sleep' });
     } else if (!sleeping && isSleeping) {
       isSleeping = false;
-      lightOn    = false;
+      lightOn = false;
       logs.push({ msg: `${s.name}이(가) 일어났어요! ☀️`, ts: now, type: 'sleep' });
     }
   }
 
-  // 2) 스탯 감소/회복
+  // ② [Fix 6] 수면 중 조명 방치 → 케어실수 (1시간마다)
+  if (isSleeping && lightOn && now >= nextLightMistakeAt) {
+    careMistakes++;
+    nextLightMistakeAt = now + LIGHT_MISTAKE_INTERVAL_MS;
+    logs.push({ msg: `💡 불을 끄지 않아 케어 실수! (${careMistakes}회 누적)`, ts: now, type: 'light' });
+  }
+
+  // ③ 스탯 감소/회복
   if (!isSleeping) {
     hunger    = clamp(hunger    - 0.015, 0, 100);
     affection = clamp(affection - 0.012, 0, 100);
@@ -292,123 +302,165 @@ export function applyTick(s: TamagotchiStatus, now: number): TamagotchiStatus {
     hunger    = clamp(hunger    - 0.005, 0, 100);
     affection = clamp(affection + (lightOn ? 0 : 0.008), 0, 100); // 조명 방해 시 회복 없음
   }
-  if (poopCount > 0)                       affection = clamp(affection - 0.005, 0, 100);
-  if (weight > minWeight(s.id) + 20)       affection = clamp(affection - 0.005, 0, 100);
+  if (poopCount > 0)                 affection = clamp(affection - 0.005, 0, 100);
+  if (weight > minWeight(s.id) + 20) affection = clamp(affection - 0.005, 0, 100);
 
-  // 3) 가짜 호출 생성 (TEEN 단계만, 훈육 기회)
+  // ④ [Fix 2] hunger=0 도달 시 즉시 질병 발생
+  if (prevHunger > 0 && hunger <= 0 && !isSick && s.stage !== 'EGG') {
+    isSick = true;
+    sickStartAt = now;
+    sickTreatmentsNeeded = rand1to(2);
+    sickTreatmentsGiven = 0;
+    careMistakes++;
+    logs.push({ msg: `💀 ${s.name}이(가) 굶어 쓰러졌어요! 빨리 치료해주세요!`, ts: now, type: 'sick' });
+  }
+
+  // ⑤ [Fix 1] 질병 24시간 방치 → 사망
+  if (isSick && sickStartAt > 0 && (now - sickStartAt) >= ILLNESS_DEATH_MS) {
+    return {
+      ...s,
+      stage: 'DEAD',
+      isSick: false,
+      lastUpdate: now,
+      log: addLog(s.log, `💀 ${s.name}이(가) 병을 치료받지 못해 세상을 떠났어요...`, now, 'death'),
+    };
+  }
+
+  // ⑥ [Fix 4] 가짜 호출 (TEEN + TODDLER)
   if (
-    s.stage === 'TEEN' && !isCalling && fakeCallsLeft > 0 &&
+    (s.stage === 'TEEN' || s.stage === 'TODDLER') &&
+    !isCalling && fakeCallsLeft > 0 &&
     !isSleeping && !isSick && hunger > 50 && affection > 50 && now >= nextCallAt
   ) {
-    isCalling   = true;
+    isCalling = true;
     callStartAt = now;
     fakeCallsLeft--;
-    nextCallAt  = now + FAKE_CALL_INTERVAL_MS;
-    logs.push({ msg: `📚 ${s.name}이(가) 이유없이 떼를 써요! 꾸짖기 기회!`, ts: now, type: 'discipline' });
+    nextCallAt = now + (s.stage === 'TODDLER' ? TODDLER_CALL_INTERVAL_MS : FAKE_CALL_INTERVAL_MS);
+    logs.push({ msg: `📚 ${s.name}이(가) 이유 없이 떼를 써요! 꾸짖을 기회!`, ts: now, type: 'discipline' });
   }
 
-  // 4) 가짜 호출 무시 (15분 방치 → 훈육 기회 소멸, care mistake 없음)
-  if (isCalling && (now - callStartAt) >= 15 * 60 * 1000) {
+  // ⑦ [Fix 5] 훈육 기회 타임아웃 → 훈육도 감소
+  if (isCalling && (now - callStartAt) >= FAKE_CALL_TIMEOUT_MS) {
     isCalling = false;
-    logs.push({ msg: `훈육 기회를 놓쳤어요... 훈육도가 오르지 않아요.`, ts: now, type: 'discipline' });
+    training = Math.max(0, training - 25);
+    logs.push({ msg: `훈육 기회를 놓쳤어요! 훈육도 하락 📉 (현재 ${training}%)`, ts: now, type: 'discipline' });
   }
 
-  // 5) 케어 실수
+  // ⑧ 케어 실수 카운트 (배고픔 위험선 + 응가 방치)
   if (prevHunger >= 25 && hunger < 25) careMistakes++;
-  if (prevPoop < 3 && poopCount >= 3)  careMistakes++;
 
-  // 6) 응가 생성
+  // ⑨ 응가 생성
   if (now >= nextPoopAt && poopCount < 4) {
     poopCount++;
     nextPoopAt = now + POOP_INTERVAL_MS;
     logs.push({ msg: `${s.name}이(가) 응가했어요! 💩 청소해주세요!`, ts: now, type: 'poop' });
   }
 
-  // 7) 응가 방치 → 질병 (0.01% 확률)
-  if (!isSleeping && poopCount > 0 && !isSick && Math.random() < 0.0001) {
-    isSick = true;
-    sickTreatmentsNeeded = rand1to(2);
-    sickTreatmentsGiven  = 0;
-    logs.push({ msg: `${s.name}이(가) 응가 때문에 아파요! 💊`, ts: now, type: 'sick' });
+  // ⑩ 응가 방치 → 질병 (Fix 3: poopCount 기반 차등 확률)
+  if (!isSleeping && !isSick && s.stage !== 'EGG') {
+    const poopChance =
+      poopCount >= 4 ? 0.05  :  // 4개 쌓이면 5%/틱 (≒ 약 3~5분 내 확실)
+      poopCount >= 3 ? 0.01  :  // 3개 → 1%/틱
+      poopCount  > 0 ? 0.0002 : // 1~2개 → 0.02%/틱 (희박)
+      0;
+    if (poopChance > 0 && Math.random() < poopChance) {
+      isSick = true;
+      sickStartAt = now;
+      sickTreatmentsNeeded = rand1to(2);
+      sickTreatmentsGiven = 0;
+      if (poopCount >= 3) careMistakes++; // 3개 이상 방치는 케어 실수
+      logs.push({ msg: `${s.name}이(가) 응가 때문에 아파요! 💊 청소와 치료!`, ts: now, type: 'sick' });
+    }
   }
 
-  // 8) 정기 질병 (ADULT/SECRET/SENIOR)
+  // ⑪ 정기 질병 (ADULT/SECRET/SENIOR)
   const isAdult = s.stage === 'ADULT' || s.stage === 'SECRET' || s.stage === 'SENIOR';
   if (isAdult && !isSick && now >= nextPeriodicSickAt) {
     isSick = true;
+    sickStartAt = now;
     sickTreatmentsNeeded = rand1to(2);
-    sickTreatmentsGiven  = 0;
-    nextPeriodicSickAt  += PERIODIC_SICK_INTERVAL_MS;
+    sickTreatmentsGiven = 0;
+    nextPeriodicSickAt += PERIODIC_SICK_INTERVAL_MS;
     logs.push({ msg: `${s.name}이(가) 갑자기 아파요! 💊 치료해주세요!`, ts: now, type: 'sick' });
   }
 
-  // 9) evolutionTicks 카운트다운
+  // ⑫ 진화 틱 카운트다운
   const tickable = s.stage === 'EGG' || s.stage === 'BABY' || s.stage === 'TODDLER' || s.stage === 'TEEN';
   if (tickable) evolutionTicks = Math.max(0, evolutionTicks - 1);
 
   let state: TamagotchiStatus = {
     ...s,
-    hunger, affection, weight, isSleeping, lightOn,
-    isSick, sickTreatmentsNeeded, sickTreatmentsGiven,
+    hunger, affection, weight, training, isSleeping, lightOn,
+    isSick, sickTreatmentsNeeded, sickTreatmentsGiven, sickStartAt,
     poopCount, careMistakes, evolutionTicks, nextPoopAt,
     nextPeriodicSickAt, isCalling, callStartAt, nextCallAt, fakeCallsLeft,
+    nextLightMistakeAt,
     lastUpdate: now,
     log: logs.length ? mergeLogs(logs, s.log) : s.log,
   };
 
-  // 10) 틱 기반 진화
+  // ⑬ 틱 기반 진화
   if (tickable && evolutionTicks === 0) {
     state = runEvolution(state, now);
   }
 
-  // 11) 나이 기반 진화 (ADULT → SENIOR)
+  // ⑭ 나이 기반 노화 (Fix 8: prevAdultId 저장)
   const age = getAgeHours(state, now);
-  if ((state.stage === 'ADULT') && age >= state.seniorAgeHours) {
+  if (state.stage === 'ADULT' && age >= state.seniorAgeHours) {
     state = {
       ...state,
       id: 'SENIOR_ALL',
       stage: 'SENIOR',
+      prevAdultId: state.id, // [Fix 8] 노화 전 캐릭터 기억
       log: addLog(state.log, `👴 ${state.name}이(가) 노화했어요...`, now, 'evolution'),
     };
   }
-
-  // SECRET(OYAJI) → SENIOR 체크
   if (state.stage === 'SECRET' && age >= state.seniorAgeHours) {
     state = {
       ...state,
       id: 'SENIOR_ALL',
       stage: 'SENIOR',
+      prevAdultId: state.id,
       log: addLog(state.log, `👴 오야지치가 노화했어요...`, now, 'evolution'),
     };
   }
 
-  // 12) 사망
-  if (state.stage === 'SENIOR') {
-    if (age >= state.deadAgeHours || state.hunger <= 0) {
-      state = {
-        ...state,
-        stage: 'DEAD',
-        log: addLog(state.log, `😢 ${state.name}이(가) 무지개 다리를 건넜어요...`, now, 'death'),
-      };
-    }
+  // ⑮ 사망 (나이 기반)
+  if (state.stage === 'SENIOR' && (age >= state.deadAgeHours || state.hunger <= 0)) {
+    state = {
+      ...state,
+      stage: 'DEAD',
+      log: addLog(state.log, `😢 ${state.name}이(가) 무지개 다리를 건넜어요...`, now, 'death'),
+    };
   }
 
   return state;
 }
 
-// ── 벌크 감소 (오프라인 정산용) ───────────────────────────
+// ── 벌크 감소 (오프라인 정산) ─────────────────────────────
 
 function bulkDecay(s: TamagotchiStatus, ticks: number, startTime: number): TamagotchiStatus {
-  let { hunger, affection, poopCount, evolutionTicks, nextPoopAt, nextPeriodicSickAt,
-        isSick, sickTreatmentsNeeded, sickTreatmentsGiven } = s;
+  let {
+    hunger, affection, poopCount, evolutionTicks, nextPoopAt, nextPeriodicSickAt,
+    isSick, sickTreatmentsNeeded, sickTreatmentsGiven, sickStartAt,
+  } = s;
   const endTime = startTime + ticks * 10_000;
   const logs: LogEntry[] = [];
 
   // 평균 수면 비율 반영 (11/24 수면, 13/24 깨어있음)
-  const avgHunger = 0.0107; // (13/24)*0.015+(11/24)*0.005
-  const avgAff    = -0.003; // (13/24)*(-0.012)+(11/24)*(0.008), 실제로 약간 감소
+  const avgHunger = 0.0107;
+  const avgAff    = -0.003;
   hunger    = clamp(hunger    - avgHunger * ticks, 0, 100);
   affection = clamp(affection + avgAff    * ticks, 0, 100);
+
+  // [Fix 2] 오프라인 중 굶어서 질병
+  if (hunger <= 0 && !isSick) {
+    isSick = true;
+    sickStartAt = endTime;
+    sickTreatmentsNeeded = 2;
+    sickTreatmentsGiven = 0;
+    logs.push({ msg: `💀 ${s.name}이(가) 굶어 쓰러졌어요!`, ts: endTime, type: 'sick' });
+  }
 
   // 응가 누적
   let p = nextPoopAt;
@@ -423,8 +475,9 @@ function bulkDecay(s: TamagotchiStatus, ticks: number, startTime: number): Tamag
   const isAdult = s.stage === 'ADULT' || s.stage === 'SECRET' || s.stage === 'SENIOR';
   while (isAdult && !isSick && endTime >= nextPeriodicSickAt) {
     isSick = true;
+    sickStartAt = nextPeriodicSickAt; // [Fix 1] 질병 시작 시각 기록
     sickTreatmentsNeeded = 2;
-    sickTreatmentsGiven  = 0;
+    sickTreatmentsGiven = 0;
     logs.push({ msg: `${s.name}이(가) 아파요! 💊`, ts: nextPeriodicSickAt, type: 'sick' });
     nextPeriodicSickAt += PERIODIC_SICK_INTERVAL_MS;
   }
@@ -434,7 +487,7 @@ function bulkDecay(s: TamagotchiStatus, ticks: number, startTime: number): Tamag
 
   return {
     ...s, hunger, affection, poopCount, evolutionTicks, nextPoopAt,
-    nextPeriodicSickAt, isSick, sickTreatmentsNeeded, sickTreatmentsGiven,
+    nextPeriodicSickAt, isSick, sickTreatmentsNeeded, sickTreatmentsGiven, sickStartAt,
     log: logs.length ? mergeLogs(logs, s.log) : s.log,
   };
 }
@@ -469,25 +522,42 @@ export function catchUp(state: TamagotchiStatus, now: number): TamagotchiStatus 
       remainingTicks = 0;
     }
 
+    // [Fix 1] 오프라인 중 질병 사망 체크
+    if (cur.isSick && cur.sickStartAt > 0 && (t - cur.sickStartAt) >= ILLNESS_DEATH_MS) {
+      cur = {
+        ...cur, stage: 'DEAD',
+        log: addLog(cur.log, `💀 ${cur.name}이(가) 병으로 세상을 떠났어요...`, t, 'death'),
+      };
+      break;
+    }
+
     const age = getAgeHours(cur, t);
     if (cur.stage === 'ADULT' && age >= cur.seniorAgeHours) {
-      cur = { ...cur, id: 'SENIOR_ALL', stage: 'SENIOR',
-        log: addLog(cur.log, `👴 ${cur.name}이(가) 노화했어요...`, t, 'evolution') };
+      cur = {
+        ...cur, id: 'SENIOR_ALL', stage: 'SENIOR',
+        prevAdultId: cur.id, // [Fix 8]
+        log: addLog(cur.log, `👴 ${cur.name}이(가) 노화했어요...`, t, 'evolution'),
+      };
     }
     if (cur.stage === 'SECRET' && age >= cur.seniorAgeHours) {
-      cur = { ...cur, id: 'SENIOR_ALL', stage: 'SENIOR',
-        log: addLog(cur.log, `👴 오야지치가 노화했어요...`, t, 'evolution') };
+      cur = {
+        ...cur, id: 'SENIOR_ALL', stage: 'SENIOR',
+        prevAdultId: cur.id,
+        log: addLog(cur.log, `👴 오야지치가 노화했어요...`, t, 'evolution'),
+      };
     }
     if (cur.stage === 'SENIOR' && (age >= cur.deadAgeHours || cur.hunger <= 0)) {
-      cur = { ...cur, stage: 'DEAD',
-        log: addLog(cur.log, `😢 ${cur.name}이(가) 무지개 다리를 건넜어요...`, t, 'death') };
+      cur = {
+        ...cur, stage: 'DEAD',
+        log: addLog(cur.log, `😢 ${cur.name}이(가) 무지개 다리를 건넜어요...`, t, 'death'),
+      };
     }
   }
 
   return { ...cur, lastUpdate: now };
 }
 
-// ── 마이그레이션 (구버전 데이터 호환) ─────────────────────
+// ── 마이그레이션 ──────────────────────────────────────────
 
 export function migrateStatus(s: Partial<TamagotchiStatus>, now: number): TamagotchiStatus {
   return {
@@ -501,6 +571,7 @@ export function migrateStatus(s: Partial<TamagotchiStatus>, now: number): Tamago
     isSleeping: false,
     lightOn:    false,
     isSick:     false,
+    sickStartAt: 0,
     sickTreatmentsNeeded: 0,
     sickTreatmentsGiven:  0,
     poopCount:  0,
@@ -514,6 +585,8 @@ export function migrateStatus(s: Partial<TamagotchiStatus>, now: number): Tamago
     callStartAt: 0,
     nextCallAt:  now + FAKE_CALL_INTERVAL_MS,
     fakeCallsLeft: 4,
+    nextLightMistakeAt: now + LIGHT_MISTAKE_INTERVAL_MS,
+    prevAdultId: null,
     seniorAgeHours: 18_792,
     deadAgeHours:   62_592,
     generation: 1,
@@ -541,6 +614,7 @@ export function createPet(name: string, generation = 1): TamagotchiStatus {
     isSleeping: false,
     lightOn: false,
     isSick: false,
+    sickStartAt: 0,
     sickTreatmentsNeeded: 0,
     sickTreatmentsGiven: 0,
     poopCount: 0,
@@ -554,6 +628,8 @@ export function createPet(name: string, generation = 1): TamagotchiStatus {
     callStartAt: 0,
     nextCallAt: now + FAKE_CALL_INTERVAL_MS,
     fakeCallsLeft: 4,
+    nextLightMistakeAt: now + LIGHT_MISTAKE_INTERVAL_MS,
+    prevAdultId: null,
     seniorAgeHours: 18_792,
     deadAgeHours:   62_592,
     generation,
@@ -568,7 +644,7 @@ export function feedMeal(s: TamagotchiStatus): TamagotchiStatus {
     ...s,
     hunger: clamp(s.hunger + 30, 0, 100),
     weight: clamp(s.weight + 1, minWeight(s.id), 99),
-    isCalling: false, // 진짜 배고팠다면 호출 해제
+    isCalling: false,
     log: addLog(s.log, `${s.name}에게 밥을 먹였어요! 🍙 체중 +1`, now, 'feed'),
   };
 }
@@ -608,14 +684,13 @@ export function healSick(s: TamagotchiStatus): TamagotchiStatus {
   const cured = given >= s.sickTreatmentsNeeded;
   return {
     ...s,
-    isSick:                cured ? false : true,
-    sickTreatmentsGiven:   cured ? 0 : given,
-    sickTreatmentsNeeded:  cured ? 0 : s.sickTreatmentsNeeded,
+    isSick:               cured ? false : true,
+    sickStartAt:          cured ? 0 : s.sickStartAt, // 완치 시 타이머 리셋
+    sickTreatmentsGiven:  cured ? 0 : given,
+    sickTreatmentsNeeded: cured ? 0 : s.sickTreatmentsNeeded,
     log: addLog(
       s.log,
-      cured
-        ? `✨ ${s.name}이(가) 다 나았어요!`
-        : `💊 약을 줬어요 (${given}/${s.sickTreatmentsNeeded}회)`,
+      cured ? `✨ ${s.name}이(가) 다 나았어요!` : `💊 약을 줬어요 (${given}/${s.sickTreatmentsNeeded}회)`,
       now, 'heal'
     ),
   };
@@ -639,6 +714,7 @@ export function toggleSleep(s: TamagotchiStatus): TamagotchiStatus {
     ...s,
     isSleeping: sleeping,
     lightOn: sleeping ? true : false,
+    nextLightMistakeAt: sleeping ? now + LIGHT_MISTAKE_INTERVAL_MS : s.nextLightMistakeAt,
     log: addLog(
       s.log,
       sleeping ? `${s.name}이(가) 잠들었어요 💤 불을 꺼주세요!` : `${s.name}이(가) 일어났어요! ☀️`,
@@ -654,27 +730,37 @@ export function toggleLight(s: TamagotchiStatus): TamagotchiStatus {
   return {
     ...s,
     lightOn: newLight,
-    log: addLog(
-      s.log,
-      newLight ? `💡 불을 켰어요` : `💡 불을 껐어요 🌙`,
-      now, 'light'
-    ),
+    log: addLog(s.log, newLight ? `💡 불을 켰어요` : `💡 불을 껐어요 🌙`, now, 'light'),
   };
 }
 
+// [Fix 7] 꾸짖기: 진짜 배고플 때 꾸짖으면 패널티
 export function scoldPet(s: TamagotchiStatus): TamagotchiStatus {
-  if (!s.isCalling) return s;
+  if (s.stage === 'DEAD') return s;
   const now = Date.now();
+
+  // 진짜 배고픔 상태에서 꾸짖기 → 애정 감소 패널티
+  if (!s.isCalling && s.hunger < 25) {
+    return {
+      ...s,
+      affection: clamp(s.affection - 20, 0, 100),
+      log: addLog(s.log, `❌ 배가 고팠는데 꾸짖었어요! ${s.name}이(가) 상처받았어요...`, now, 'discipline'),
+    };
+  }
+
+  // 가짜 호출이 아닌 평상시에는 효과 없음
+  if (!s.isCalling) return s;
+
+  // 올바른 훈육: 가짜 호출에 꾸짖기
   const newTraining = Math.min(100, s.training + 25);
   return {
     ...s,
-    training:  newTraining,
+    training: newTraining,
     isCalling: false,
     log: addLog(s.log, `📚 꾸짖었어요! 훈육도 ${newTraining}%`, now, 'discipline'),
   };
 }
 
-// 하위 호환 — trainPet은 scoldPet으로 redirect
 export function trainPet(s: TamagotchiStatus): TamagotchiStatus {
   return scoldPet(s);
 }
@@ -699,22 +785,25 @@ export function rewardGame(s: TamagotchiStatus, won: boolean): TamagotchiStatus 
 // ── 상태 메시지 ───────────────────────────────────────────
 
 export function getStatusMessage(s: TamagotchiStatus): string {
-  if (s.stage === 'DEAD')       return '무지개 다리를 건넜어요...';
-  if (s.stage === 'EGG')        return '알에서 깨어나길 기다리는 중... 🥚';
-  if (s.isCalling)              return '📚 훈육할 기회예요! 꾸짖어 주세요!';
-  if (s.lightOn && s.isSleeping) return '💡 불을 꺼주세요! 잠을 못 자요!';
+  if (s.stage === 'DEAD')          return '무지개 다리를 건넜어요...';
+  if (s.stage === 'EGG')           return '알에서 깨어나길 기다리는 중... 🥚';
+  if (s.isCalling)                 return '📚 훈육할 기회예요! 꾸짖어 주세요!';
+  if (s.lightOn && s.isSleeping)   return '💡 불을 꺼주세요! 잠을 못 자요!';
   if (s.isSick) {
     const prog = s.sickTreatmentsNeeded > 0
       ? ` (${s.sickTreatmentsGiven}/${s.sickTreatmentsNeeded})` : '';
-    return `아파요! 약을 주세요! 🤒${prog}`;
+    const sickMs = s.sickStartAt > 0 ? Date.now() - s.sickStartAt : 0;
+    const urgency = sickMs > 12 * 3600 * 1000 ? ' ⚠️위험!' : '';
+    return `아파요! 약을 주세요! 🤒${prog}${urgency}`;
   }
-  if (s.weight > minWeight(s.id) + 20) return '과체중이에요! 게임으로 운동해요 ⚖️';
-  if (s.isSleeping)             return '쿨쿨 자고 있어요 💤';
-  if (s.poopCount >= 3)         return '너무 더러워요! 청소해주세요! 💩';
-  if (s.hunger < 20)            return '배가 너무 고파요! 밥 주세요! 🍙';
-  if (s.hunger < 40)            return '배가 고파요...';
-  if (s.affection < 20)         return '너무 슬퍼요... 놀아주세요! 😢';
-  if (s.affection < 40)         return '심심해요. 놀아주세요 🎮';
+  const minW = MIN_WEIGHT[s.id] ?? 10;
+  if (s.weight > minW + 20)        return '과체중이에요! 게임으로 운동해요 ⚖️';
+  if (s.isSleeping)                return '쿨쿨 자고 있어요 💤';
+  if (s.poopCount >= 3)            return '너무 더러워요! 청소해주세요! 💩';
+  if (s.hunger < 20)               return '배가 너무 고파요! 밥 주세요! 🍙';
+  if (s.hunger < 40)               return '배가 고파요...';
+  if (s.affection < 20)            return '너무 슬퍼요... 놀아주세요! 😢';
+  if (s.affection < 40)            return '심심해요. 놀아주세요 🎮';
   if (s.affection > 75 && s.hunger > 60) return '행복해요! 오늘도 즐거워요 😊';
   return '잘 지내고 있어요 😌';
 }
@@ -728,8 +817,61 @@ export function getStageName(stage: GrowthStage): string {
 }
 
 export function formatAgeHours(hours: number): string {
-  if (hours < 1)  return `${Math.floor(hours * 60)}분`;
-  if (hours < 24) return `${Math.floor(hours)}시간`;
-  if (hours < 24 * 365) return `${Math.floor(hours / 24)}일`;
+  if (hours < 1)           return `${Math.floor(hours * 60)}분`;
+  if (hours < 24)          return `${Math.floor(hours)}시간`;
+  if (hours < 24 * 365)   return `${Math.floor(hours / 24)}일`;
   return `${(hours / (24 * 365)).toFixed(1)}년`;
+}
+
+// ── 진화 진행 정보 ─────────────────────────────────────────
+
+export interface EvolutionInfo {
+  label: string;
+  remaining: string;
+  progressPct: number;
+  isUrgent: boolean;
+}
+
+export function getEvolutionInfo(s: TamagotchiStatus, now: number): EvolutionInfo | null {
+  if (s.stage === 'DEAD') return null;
+
+  const fmtMs = (ms: number): string => {
+    const t = Math.max(0, Math.floor(ms));
+    const d = Math.floor(t / 86_400_000);
+    const h = Math.floor((t % 86_400_000) / 3_600_000);
+    const m = Math.floor((t % 3_600_000) / 60_000);
+    if (d > 0) return `${d}일 ${h}시간`;
+    if (h > 0) return `${h}시간 ${m}분`;
+    return `${m}분`;
+  };
+
+  const STAGE_MAX: Partial<Record<GrowthStage, number>> = {
+    EGG: 25_920, BABY: 86_400, TODDLER: 86_400, TEEN: 259_200,
+  };
+
+  const maxTicks = STAGE_MAX[s.stage];
+  if (maxTicks !== undefined) {
+    const remainMs = s.evolutionTicks * 10_000;
+    const pct = Math.round(clamp((maxTicks - s.evolutionTicks) / maxTicks, 0, 1) * 100);
+    return { label: '진화까지', remaining: fmtMs(remainMs), progressPct: pct, isUrgent: pct >= 90 };
+  }
+
+  if (s.stage === 'ADULT' || s.stage === 'SECRET') {
+    const ageH = getAgeHours(s, now);
+    const remainH = s.seniorAgeHours - ageH;
+    const adultStartH = ADULT_START_DAYS * 24;
+    const totalH = Math.max(1, s.seniorAgeHours - adultStartH);
+    const pct = Math.round(clamp((ageH - adultStartH) / totalH, 0, 1) * 100);
+    return { label: '노화까지', remaining: fmtMs(remainH * 3_600_000), progressPct: pct, isUrgent: remainH < 24 * 30 };
+  }
+
+  if (s.stage === 'SENIOR') {
+    const ageH = getAgeHours(s, now);
+    const remainH = s.deadAgeHours - ageH;
+    const totalH = Math.max(1, s.deadAgeHours - s.seniorAgeHours);
+    const pct = Math.round(clamp((ageH - s.seniorAgeHours) / totalH, 0, 1) * 100);
+    return { label: '영면까지', remaining: fmtMs(remainH * 3_600_000), progressPct: pct, isUrgent: remainH < 24 * 30 };
+  }
+
+  return null;
 }

@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import type { TamagotchiStatus } from '@/lib/tamagotchi';
-import { CHARACTER_INFO, CHARACTER_SPRITES, getImagePath, GHOST_IMAGE, type Px } from '@/lib/characters';
+import { CHARACTER_INFO, CHARACTER_SPRITES, getImagePath, GHOST_IMAGE, SENIOR_SPRITE_MAP, type Px } from '@/lib/characters';
 
 // GameBoy LCD 팔레트
 const LCD_BG   = '#8b956d';
@@ -80,9 +80,13 @@ function CharacterImage({ spriteKey, imgSrc, size, alt }: {
 }
 
 function getSpriteKey(s: TamagotchiStatus): string {
-  if (s.stage === 'DEAD')     return 'dead';
-  if (s.isSleeping)           return 'sleep';
-  if (s.isSick)               return 'sick';
+  if (s.stage === 'DEAD')   return 'dead';
+  if (s.isSleeping)         return 'sleep';
+  if (s.isSick)             return 'sick';
+  // [Fix 8] 노화 단계: 이전 성인 캐릭터별 시니어 스프라이트
+  if (s.stage === 'SENIOR' && s.prevAdultId) {
+    return SENIOR_SPRITE_MAP[s.prevAdultId] ?? 'elder_good';
+  }
   return CHARACTER_INFO[s.id]?.spriteKey ?? 'baby_a';
 }
 

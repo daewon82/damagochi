@@ -53,6 +53,18 @@ export function getImagePath(id: CharacterId): string {
 
 export const GHOST_IMAGE = '/characters/ghost.png';
 
+// [Fix 8] 노화 단계 캐릭터별 시니어 스프라이트 매핑
+export const SENIOR_SPRITE_MAP: Partial<Record<CharacterId, string>> = {
+  MAME:       'elder_mame',   // 마메치 전용 시니어 스프라이트
+  GINJIRO:    'elder_good',
+  KUCHIPACHI: 'elder_good',
+  HASHIZO:    'elder_good',
+  GOJO:       'elder_bad',
+  NYORO:      'elder_bad',
+  OYAJI:      'elder_bad',
+  SENIOR_ALL: 'elder_good',
+};
+
 // ── 픽셀 아트 스프라이트 (이미지 없을 때 폴백) ─────────────────
 // 12×12 그리드, 픽셀당 지정 크기
 // 0=투명, 1=몸통, 2=눈, 3=볼터치, 4=입, 5=팔, 6=반쯤감긴눈, 7=X눈(빨간), 8=Z(수면)
@@ -200,6 +212,21 @@ export const CHARACTER_SPRITES: Record<string, Px[][]> = {
     [0,0,0,0,0,0,0,0,0,0,0,0],
     [0,0,0,0,0,0,0,0,0,0,0,0],
   ],
+  // [Fix 8] 마메치 전용 시니어 스프라이트 (큰 귀, 반쯤 감긴 눈, 주름)
+  elder_mame: [
+    [0,0,0,0,1,0,0,0,0,0,0,0],
+    [0,0,0,1,1,1,1,1,1,0,0,0],
+    [0,0,1,1,1,1,1,1,1,1,0,0],
+    [0,1,1,6,6,1,6,6,1,1,1,0],
+    [0,1,1,1,1,1,1,1,1,1,1,0],
+    [0,1,3,1,4,1,4,1,3,1,1,0],
+    [0,1,1,4,1,1,1,4,1,1,1,0],
+    [5,5,1,1,1,1,1,1,1,5,5,0],
+    [0,0,1,1,1,1,1,1,1,1,0,0],
+    [0,0,1,1,0,0,0,1,1,0,0,0],
+    [0,0,1,0,0,0,0,0,1,0,0,0],
+    [0,0,0,0,0,0,0,0,0,0,0,0],
+  ] as Px[][],
   elder_good: [
     [0,1,1,1,1,1,1,1,1,1,1,0],
     [1,1,1,1,1,1,1,1,1,1,1,1],
