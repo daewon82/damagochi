@@ -13,7 +13,8 @@ type Action =
   | { type: 'HEAL' }
   | { type: 'CLEAN' }
   | { type: 'TOGGLE_SLEEP' }
-  | { type: 'TRAIN' }
+  | { type: 'TOGGLE_LIGHT' }
+  | { type: 'SCOLD' }
   | { type: 'REWARD_GAME'; won: boolean }
   | { type: 'NEW_GAME'; name: string }
   | { type: 'REVIVE'; name: string; generation: number };
@@ -28,7 +29,8 @@ function reducer(state: T.TamagotchiStatus, action: Action): T.TamagotchiStatus 
     case 'HEAL':         return T.healSick(state);
     case 'CLEAN':        return T.cleanPoop(state);
     case 'TOGGLE_SLEEP': return T.toggleSleep(state);
-    case 'TRAIN':        return T.trainPet(state);
+    case 'TOGGLE_LIGHT': return T.toggleLight(state);
+    case 'SCOLD':        return T.scoldPet(state);
     case 'REWARD_GAME':  return T.rewardGame(state, action.won);
     case 'NEW_GAME':     return T.createPet(action.name);
     case 'REVIVE':       return T.createPet(action.name, action.generation);
@@ -43,21 +45,19 @@ export function useTamagotchi() {
   const [ready, setReady] = useState(false);
   const saveRef = useRef(false);
 
-  // 로컬스토리지 로드 + 오프라인 정산
+  // 로컬스토리지 로드 + 마이그레이션 + 오프라인 정산
   useEffect(() => {
     const saved = loadPet();
     if (saved) {
-      dispatch({ type: 'INIT', state: T.catchUp(saved, Date.now()) });
+      const ts = Date.now();
+      dispatch({ type: 'INIT', state: T.catchUp(T.migrateStatus(saved, ts), ts) });
     }
     setReady(true);
   }, []);
 
   // 상태 변경마다 저장
   useEffect(() => {
-    if (!saveRef.current) {
-      saveRef.current = true;
-      return;
-    }
+    if (!saveRef.current) { saveRef.current = true; return; }
     if (ready) savePet(state);
   }, [state, ready]);
 
@@ -74,7 +74,8 @@ export function useTamagotchi() {
     heal:        useCallback(() => dispatch({ type: 'HEAL' }),         []),
     clean:       useCallback(() => dispatch({ type: 'CLEAN' }),        []),
     toggleSleep: useCallback(() => dispatch({ type: 'TOGGLE_SLEEP' }), []),
-    train:       useCallback(() => dispatch({ type: 'TRAIN' }),        []),
+    toggleLight: useCallback(() => dispatch({ type: 'TOGGLE_LIGHT' }), []),
+    scold:       useCallback(() => dispatch({ type: 'SCOLD' }),        []),
     rewardGame:  useCallback((won: boolean) => dispatch({ type: 'REWARD_GAME', won }), []),
     newGame:     useCallback((name: string) => dispatch({ type: 'NEW_GAME', name }), []),
     revive:      useCallback((name: string, generation: number) =>
